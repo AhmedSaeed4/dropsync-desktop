@@ -116,7 +116,24 @@ export function VaultStoreProvider({ children }: { children: ReactNode }) {
   // hydrate the full store in that case too.
   useEffect(() => {
     let cancelled = false;
-    window.dropsync.vault.status().then((s) => {
+    window.dropsync.vault.status().then(async (s) => {
+      if (cancelled) return;
+      if (s.state === 'none') {
+        const recent = await window.dropsync.vault.recents();
+        for (const row of recent) {
+          if (cancelled) return;
+          if (!row.exists) continue;
+          try {
+            // Preparing a folder selects it even when the vault has moved away.
+            if (!await window.dropsync.vault.probeFolder(row.path) || cancelled) continue;
+            await window.dropsync.vault.prepareFolder(row.path);
+            s = await window.dropsync.vault.status();
+            break;
+          } catch {
+            // A removable folder may have disappeared since the list was read.
+          }
+        }
+      }
       if (cancelled) return;
       setStatus(s.state);
       setFolder(s.folder);

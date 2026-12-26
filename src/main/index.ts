@@ -8,6 +8,7 @@
  */
 
 import { app, BrowserWindow, ipcMain, dialog, Menu, nativeImage, nativeTheme, Notification, protocol, session, shell, net } from 'electron';
+import { recentVaults, recordVault } from './recentVaults';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';import { createWriteStream, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -251,7 +252,9 @@ function createWindow(): void {
       sandbox: true,
     },
   });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  if (app.isPackaged || process.env.DROPSYNC_INVISIBLE_DEV !== '1') {
+    mainWindow.once('ready-to-show', () => mainWindow?.show());
+  }
   // Round 111 (#29) — the Local UI gets the browser-style right-click menu (Copy on a
   // selection; Cut/Copy/Paste/Select All in editable fields). Sensed from OUTSIDE the page
   // (main-process event); the Cloud site view carries the identical handler (cloud.ts
@@ -8599,6 +8602,7 @@ function registerIpc(): void {
   handle('vault:create', async (_e, folder: string, password: string) => {
     const created = await manager.create(folder, password);
     cloudCtl?.assertPillPriority(); // D-25 seam: vault create (unlocks)
+    recordVault(folder);
     return created;
   });
   handle('vault:unlock', async (_e, folder: string, password: string) => {
@@ -8608,6 +8612,7 @@ function registerIpc(): void {
     applyFrameTheme(manager.getSettings().theme);
     cloudCtl?.assertPillPriority(); // D-25 seam: vault unlock
     await recoverInterruptedImport(manager); // kill-during-import rollback on next unlock
+    recordVault(folder);
     return manager.status();
   });
   handle('vault:lock', () => manager.lock());
@@ -8868,10 +8873,15 @@ function registerIpc(): void {
     });
   }
   handle('vault:changePassword', (_e, oldPassword: string, newPassword: string) => manager.changePassword(oldPassword, newPassword));
+  handle('vault:recents', () => recentVaults());
   handle('vault:status', () => manager.status());
   handle('vault:probeFolder', (_e, folder: string) => manager.probeFolder(folder));
   handle('vault:prepareFolder', (_e, folder: string) => manager.prepareFolder(folder));
-  handle('vault:move', (_e, newParentFolder: string) => manager.moveVault(newParentFolder));
+  handle('vault:move', async (_e, newParentFolder: string) => {
+    const previous = manager.status().folder;
+    await manager.moveVault(newParentFolder);
+    recordVault(newParentFolder, previous);
+  });
 
   // ---- spaces + categories
   handle('vault:listSpaces', () => manager.listSpaces());

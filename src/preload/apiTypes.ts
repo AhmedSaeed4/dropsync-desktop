@@ -234,6 +234,7 @@ export interface DropsyncBridge {
     lock(): Promise<void>;
     changePassword(oldPassword: string, newPassword: string): Promise<void>;
     status(): Promise<{ state: 'none' | 'locked' | 'unlocked'; folder: string | null }>;
+    recents(): Promise<Array<{ path: string; exists: boolean }>>;
     probeFolder(folder: string): Promise<boolean>;
     prepareFolder(folder: string): Promise<{ hasVault: boolean }>;
     move(newParentFolder: string): Promise<void>;

@@ -1,3 +1,4 @@
+import { RecentVaults } from './RecentVaults';
 import { useState } from 'react';
 import { getEditorialThemeColors } from '../lib/editorialTheme';
 
@@ -10,7 +11,9 @@ interface UnlockScreenProps {
   createHereOffer?: boolean;
   onCreateHere?: () => void;
   onCancelCreateHere?: () => void;
+  onRecent: (path: string) => Promise<void>;
   onPickFolder: () => Promise<void>;
+  onCreateNew: () => void;
   onUnlock: (password: string) => Promise<string | null>; // resolves error string or null
   /** Round 118 hotfix-2 — quiet update sign at the bottom (only when a newer version exists). */
   updateVersion?: string | null;
@@ -18,7 +21,7 @@ interface UnlockScreenProps {
 }
 
 /** Unlock screen — modeled on EditorialLogin.tsx (centered ◆ logo, Raleway, footer decorations). */
-export function UnlockScreen({ theme, folder, notice, createHereOffer, onCreateHere, onCancelCreateHere, onPickFolder, onUnlock, updateVersion, onOpenUpdate }: UnlockScreenProps) {
+export function UnlockScreen({ theme, folder, notice, createHereOffer, onCreateHere, onCancelCreateHere, onPickFolder, onRecent, onCreateNew, onUnlock, updateVersion, onOpenUpdate }: UnlockScreenProps) {
   const tc = getEditorialThemeColors(theme);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,14 +48,19 @@ export function UnlockScreen({ theme, folder, notice, createHereOffer, onCreateH
           <p className={`text-base md:text-lg leading-relaxed tracking-wide mb-2 ${tc.fontClass} ${tc.text}`}>
             Unlock your vault
           </p>
-          <button
-            type="button"
-            onClick={() => void onPickFolder()}
-            title="Choose a different folder"
-            className={`text-sm ${tc.fontClass} ${tc.muted} hover:underline mb-8 block mx-auto max-w-full truncate`}
-          >
-            {folder || 'Choose a folder…'}
-          </button>
+          <RecentVaults theme={theme} above onBrowse={onPickFolder} onRecent={onRecent}>
+            {(toggle, open) => (
+              <button
+                type="button"
+                onClick={toggle}
+                aria-expanded={open}
+                title="Choose a different folder"
+                className={`text-sm ${tc.fontClass} ${tc.muted} hover:underline block mx-auto max-w-full truncate`}
+              >
+                {folder || 'Choose a folder…'}
+              </button>
+            )}
+          </RecentVaults>
 
           {notice && (
             <p className={`-mt-4 mb-6 text-xs leading-relaxed ${tc.fontClass} ${tc.muted}`}>
@@ -109,6 +117,14 @@ export function UnlockScreen({ theme, folder, notice, createHereOffer, onCreateH
             className={`inline-flex items-center gap-3 px-8 py-3 bg-[#1a1a1a] rounded-full text-sm ${tc.fontClass} text-white hover:bg-[#333] transition-all duration-300 disabled:opacity-50`}
           >
             {busy ? 'Unlocking…' : 'Unlock'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onCreateNew}
+            className={`w-full py-2 text-xs ${tc.fontClass} ${tc.muted} hover:underline`}
+          >
+            Create a new vault
           </button>
         </div>
 
