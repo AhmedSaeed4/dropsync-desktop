@@ -1,9 +1,11 @@
+import { RecentVaults } from './RecentVaults';
 import { useState } from 'react';
 import { getEditorialThemeColors } from '../lib/editorialTheme';
 
 interface FirstRunSetupProps {
   theme: 'light' | 'dark' | 'minimal';
   folder: string | null;
+  onRecent: (path: string) => Promise<void>;
   onPickFolder: () => Promise<void>;
   onCreate: (password: string) => Promise<string | null>; // resolves error string or null
   onOpenExisting: () => void;
@@ -16,7 +18,7 @@ interface FirstRunSetupProps {
  * First-run flow: folder picker → vault password create. The unrecoverable-data warning is the
  * LITERAL spec string — do not reword it.
  */
-export function FirstRunSetup({ theme, folder, onPickFolder, onCreate, onOpenExisting, updateVersion, onOpenUpdate }: FirstRunSetupProps) {
+export function FirstRunSetup({ theme, folder, onPickFolder, onRecent, onCreate, onOpenExisting, updateVersion, onOpenUpdate }: FirstRunSetupProps) {
   const tc = getEditorialThemeColors(theme);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -60,14 +62,19 @@ export function FirstRunSetup({ theme, folder, onPickFolder, onCreate, onOpenExi
           </p>
 
           <div className="space-y-3 text-left">
-            <button
-              type="button"
-              onClick={() => void onPickFolder()}
-              className={`w-full px-4 py-3 border ${tc.border} ${tc.roundedClass} text-sm ${tc.fontClass} ${tc.text} hover:border-[#1a1a1a] transition-colors text-left`}
-            >
-              <span className={`block text-[10px] uppercase tracking-wider ${tc.muted} mb-1`}>Vault folder</span>
-              {folder || 'Choose a folder…'}
-            </button>
+            <RecentVaults theme={theme} onBrowse={onPickFolder} onRecent={onRecent}>
+              {(toggle, open) => (
+                <button
+                  type="button"
+                  onClick={toggle}
+                  aria-expanded={open}
+                  className={`w-full px-4 py-3 border ${tc.border} ${tc.roundedClass} text-sm ${tc.fontClass} ${tc.text} hover:border-[#1a1a1a] transition-colors text-left`}
+                >
+                  <span className={`block text-[10px] uppercase tracking-wider ${tc.muted} mb-1`}>Vault folder</span>
+                  {folder || 'Choose a folder…'}
+                </button>
+              )}
+            </RecentVaults>
 
             <div>
               <label className={`block text-xs ${tc.muted} ${tc.fontClass} mb-1`}>Vault password (min 8 characters)</label>

@@ -305,14 +305,17 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
 
   /** Pick a folder; the manager remembers it. Flips 'none' ⇄ 'locked' depending on vault presence.
    * Exit door (M7): a folder with NO vault raises the "create one here?" offer on UnlockScreen. */
-  const pickFolder = useCallback(async (title: string) => {
+  const pickFolder = useCallback(async (title: string, recent?: string) => {
     setUnlockNotice(null); // a fresh pick supersedes any stale "vault already lives here" notice
-    const picked = await window.dropsync.dialog.pickFolder({ title });
+    const picked = recent ?? await window.dropsync.dialog.pickFolder({ title });
     if (!picked) return;
     const prepared = await window.dropsync.vault.prepareFolder(picked);
     setCreateHereOffer(!prepared.hasVault);
     await refreshAll();
   }, [refreshAll]);
+
+  const browseExisting = useCallback(() => pickFolder('Choose the folder that contains DropSync.vault'), [pickFolder]);
+  const selectRecent = useCallback((path: string) => pickFolder('', path), [pickFolder]);
 
   /** Exit door (M7): same path the idle auto-lock takes — seal the vault and land on UnlockScreen. */
   const handleLockNow = useCallback(async () => {
@@ -332,16 +335,21 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
    * store for why this must not refreshAll). Exception: an existing vault in the picked folder
    * intentionally jumps to UnlockScreen with a friendly line.
    */
-  const pickFolderForCreate = useCallback(async () => {
+  const pickFolderForCreate = useCallback(async (fromUnlock = false) => {
     if (pickingForCreateRef.current) return; // double-click safe while the dialog is out
     pickingForCreateRef.current = true;
     try {
       const { picked, hasVault } = await pickCreateFolder();
-      if (picked && hasVault) setUnlockNotice('A vault already lives here — unlock it.');
+      if (!picked) return;
+      if (fromUnlock) {
+        setCreateHereOffer(false);
+        if (!hasVault) startCreateFlow();
+      }
+      if (hasVault) setUnlockNotice('A vault already lives here — unlock it.');
     } finally {
       pickingForCreateRef.current = false;
     }
-  }, [pickCreateFolder]);
+  }, [pickCreateFolder, startCreateFlow]);
 
   const handleCreate = useCallback(async (password: string): Promise<string | null> => {
     let target = folder;
@@ -857,7 +865,8 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
           <FirstRunSetup
             theme={theme}
             folder={folder}
-            onPickFolder={() => pickFolderForCreate()}
+            onPickFolder={pickFolderForCreate}
+            onRecent={selectRecent}
             onCreate={handleCreate}
             onOpenExisting={() => pickFolder('Choose the folder that contains DropSync.vault')}
             updateVersion={updateInfo ? updateInfo.next : null}
@@ -876,7 +885,9 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
               }
             }}
             onCancelCreateHere={() => setCreateHereOffer(false)}
-            onPickFolder={() => pickFolder('Choose the folder that contains DropSync.vault')}
+            onPickFolder={browseExisting}
+            onRecent={selectRecent}
+            onCreateNew={() => void pickFolderForCreate(true)}
             onUnlock={handleUnlock}
             updateVersion={updateInfo ? updateInfo.next : null}
             onOpenUpdate={() => setShowUpdate(true)}

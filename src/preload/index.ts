@@ -22,6 +22,7 @@ const api: DropsyncBridge = {
     lock: () => invoke('vault:lock'),
     changePassword: (oldPassword: string, newPassword: string) => invoke('vault:changePassword', oldPassword, newPassword),
     status: () => invoke('vault:status'),
+    recents: () => invoke('vault:recents'),
     probeFolder: (folder: string) => invoke('vault:probeFolder', folder),
     prepareFolder: (folder: string) => invoke('vault:prepareFolder', folder),
     move: (newParentFolder: string) => invoke('vault:move', newParentFolder),
