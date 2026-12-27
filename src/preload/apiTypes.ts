@@ -232,6 +232,9 @@ export interface DropsyncBridge {
     create(folder: string, password: string): Promise<void>;
     unlock(folder: string, password: string): Promise<{ state: string; folder: string | null }>;
     lock(): Promise<void>;
+    // R130: this PC's policy is intentionally separate from VaultSettings.
+    keepState(): Promise<{ available: boolean; enabled: boolean }>;
+    setKeepUnlocked(enabled: boolean): Promise<{ available: boolean; enabled: boolean }>;
     changePassword(oldPassword: string, newPassword: string): Promise<void>;
     status(): Promise<{ state: 'none' | 'locked' | 'unlocked'; folder: string | null }>;
     recents(): Promise<Array<{ path: string; exists: boolean }>>;

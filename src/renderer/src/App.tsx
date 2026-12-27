@@ -318,14 +318,15 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
   const selectRecent = useCallback((path: string) => pickFolder('', path), [pickFolder]);
 
   /** Exit door (M7): same path the idle auto-lock takes — seal the vault and land on UnlockScreen. */
-  const handleLockNow = useCallback(async () => {
+  const handleLockNow = useCallback(async (alreadyLocked = false) => {
     setShowSettings(false);
     closePreview();
     setEditDrop(null);
     editOriginRef.current = null;
     setExportTarget(null);
     setImportScope(null);
-    await window.dropsync.vault.lock();
+    // R130: switching OFF already locked in main. Share the same UI cleanup.
+    if (!alreadyLocked) await window.dropsync.vault.lock();
     handleLocked();
   }, [handleLocked]);
 
@@ -858,7 +859,8 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
     // Round 118 hotfix-2 — the pre-unlock update sign needs this branch to carry its OWN
     // modal mount: the post-unlock tree below never renders in this state.
     return (
-      <div className={`min-h-screen ${tc.bg} f127-local-root`}>
+      // R130: include the drag band in the viewport height so the footer keeps its inset.
+      <div className={`h-screen ${tc.bg} f127-local-root`}>
         {/* FINAL FIX — invisible drag band inside the themed padding (header-less screens). */}
         <div className="f127-drag-band" data-f127="drag-band" />
         {status === 'none' ? (
@@ -1132,7 +1134,7 @@ function AppBody({ updateInfo, localKeyboardActive }: { updateInfo: { current: s
       {showSettings && settings && (
         <SettingsModal
           onClose={() => setShowSettings(false)}
-          onLockNow={() => void handleLockNow()}
+          onLockNow={(alreadyLocked) => void handleLockNow(alreadyLocked)}
           // C2 §2: same guarded path as the badge menu (unsaved-editor confirm included).
           onSwitchToCloud={() => window.dispatchEvent(new CustomEvent('dropsync:request-mode-cloud'))}
           onVaultMoved={() => {
