@@ -284,7 +284,7 @@ export function readBlobRange(
             controller.close();
             return;
           }
-          controller.enqueue(bytes.slice(from, to));
+          controller.enqueue(from === 0 && to === bytes.byteLength ? bytes : bytes.slice(from, to));
           if (frameEnd >= end) {
             await iterator.return?.(undefined as never);
             controller.close();

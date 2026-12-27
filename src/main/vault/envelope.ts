@@ -337,22 +337,33 @@ export function createEnvelopeDecryptTransform(
 
 export function prependStream(prefix: Uint8Array, source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   const reader = source.getReader();
+  let cancelled = false;
   return new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
       controller.enqueue(prefix);
+    },
+    async pull(controller) {
       try {
-        while (true) {
-          const next = await reader.read();
-          if (next.done) break;
+        const next = await reader.read();
+        if (cancelled) return;
+        if (next.done) {
+          reader.releaseLock();
+          controller.close();
+        } else {
           controller.enqueue(copyBytes(next.value));
         }
-        controller.close();
       } catch (error) {
+        reader.releaseLock();
         controller.error(error);
       }
     },
-    cancel(reason) {
-      return reader.cancel(reason);
+    async cancel(reason) {
+      cancelled = true;
+      try {
+        await reader.cancel(reason);
+      } finally {
+        reader.releaseLock();
+      }
     },
   });
 }

@@ -379,7 +379,7 @@ async function ingestEntry(
   dropName: string,
   kind: 'file' | 'image',
   signal: AbortSignal | undefined,
-  onProgress: (count: number) => void
+  onProgress: () => void
 ): Promise<VaultBlobRef> {
   const declaredBytes = entry.uncompressedSize;
   if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 0) {
@@ -394,10 +394,15 @@ async function ingestEntry(
 
   throwIfAborted(signal);
   let actual = 0;
+  let reported = false;
   const counting = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
     transform(chunk, controller) {
       actual += chunk.byteLength;
-      onProgress(actual);
+      // Both callers report the same entry-level values for every chunk.
+      if (!reported) {
+        reported = true;
+        onProgress();
+      }
       controller.enqueue(chunk);
     },
   });
@@ -612,7 +617,7 @@ export async function importArchive(options: {
           if (entryError) throw new ArchiveValidationError(entryError);
           const entry = loaded.entries.get(archiveDrop.payloads.image)!;
           const writer = manager.createVaultBlobWriter();
-          const ref = await ingestEntry(entry, writer, archiveDrop.imageSize, archiveDrop.name, 'image', signal, (count) =>
+          const ref = await ingestEntry(entry, writer, archiveDrop.imageSize, archiveDrop.name, 'image', signal, () =>
             emitProgress(onProgress, { phase: 'import', processedBytes, totalBytes, currentName: archiveDrop.name, message: `Importing ${archiveDrop.name}` })
           );
           journal.createdBlobPaths.push(ref.path);
@@ -629,7 +634,7 @@ export async function importArchive(options: {
         if (entryError) throw new ArchiveValidationError(entryError);
         const entry = loaded.entries.get(archiveDrop.payloads!.file!)!;
         const writer = manager.createVaultBlobWriter();
-        const ref = await ingestEntry(entry, writer, archiveDrop.fileSize, archiveDrop.name, 'file', signal, (count) =>
+        const ref = await ingestEntry(entry, writer, archiveDrop.fileSize, archiveDrop.name, 'file', signal, () =>
           emitProgress(onProgress, { phase: 'import', processedBytes, totalBytes, currentName: archiveDrop.name, message: `Importing ${archiveDrop.name}` })
         );
         journal.createdBlobPaths.push(ref.path);

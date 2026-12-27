@@ -185,7 +185,10 @@ export function EditorialDropList({
   const handleUndoDeletion = useCallback((dropId: string) => undo(dropId), []);
   const handleDismissToast = useCallback((dropId: string) => dismiss(dropId, handleCommittedDelete), [handleCommittedDelete]);
 
-  const visibleDrops = drops.filter(d => !pendingDeletions.has(d.id) && !deletedDropIds.has(d.id));
+  const visibleDrops = useMemo(
+    () => drops.filter(d => !pendingDeletions.has(d.id) && !deletedDropIds.has(d.id)),
+    [drops, pendingDeletions, deletedDropIds]
+  );
 
   // FIX 15: web-parity gate. The DOM battery can force the reduced-motion path through a
   // window flag (nothing sets __dropsyncForceReducedMotion in production) so BOTH branches
