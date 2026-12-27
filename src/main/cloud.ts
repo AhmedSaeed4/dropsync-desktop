@@ -1133,6 +1133,10 @@ export function initCloud(mainWindow: BrowserWindow, opts?: {
     if (!bandDrag) return;
     clearInterval(bandDrag.timer);
     bandDrag = null;
+    if (!mainWindow.isDestroyed()) {
+      syncBounds();
+      assertPillPriority();
+    }
     console.log('[cloud-band] drag ended');
   };
   const startBandDrag = (): void => {
@@ -3133,8 +3137,11 @@ export function attachCloudResizeTracking(
   mainWindow.on('unmaximize', handler);
   mainWindow.on('enter-full-screen', handler);
   mainWindow.on('leave-full-screen', handler);
-  mainWindow.on('move', handler); // the pill is center-anchored in WINDOW coords — moves are
-  // free, but the deferred re-assert costs nothing and proves the glue under any WM weirdness.
+  // Child bounds are window-relative. Reconcile once after a native move.
+  mainWindow.on('moved', () => {
+    controller.syncBounds();
+    controller.assertPillPriority();
+  });
 }
 
 

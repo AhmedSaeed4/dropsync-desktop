@@ -179,8 +179,13 @@ function dropExpiryRank(d: Drop): number {
 export function sortUnpinned(drops: Drop[], mode: DropSortMode, manualOrder: string[]): Drop[] {
   if (mode === 'manual') {
     const orderSet = new Set(manualOrder);
+    const byId = new Map<string, Drop>();
+    for (const drop of drops) {
+      // Match find's first result even if the input contains duplicate ids.
+      if (!byId.has(drop.id)) byId.set(drop.id, drop);
+    }
     const known = manualOrder
-      .map((id) => drops.find((d) => d.id === id))
+      .map((id) => byId.get(id))
       .filter((d): d is Drop => Boolean(d));
     const unknown = drops
       .filter((d) => !orderSet.has(d.id))

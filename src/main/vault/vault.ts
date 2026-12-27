@@ -657,8 +657,9 @@ export class VaultManager {
     return this.index!.drops
       .filter((d) => d.spaceId === spaceId)
       .filter((d) => !d.expiresAt || new Date(d.expiresAt).getTime() > now)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .map(toDTO);
+      .map(record => ({ record, time: new Date(record.createdAt).getTime() }))
+      .sort((a, b) => b.time - a.time)
+      .map(({ record }) => toDTO(record));
   }
 
   getDropMeta(dropId: string): DropDTO | null {
