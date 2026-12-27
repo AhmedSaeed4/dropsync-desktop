@@ -20,6 +20,9 @@ const api: DropsyncBridge = {
     create: (folder: string, password: string) => invoke('vault:create', folder, password),
     unlock: (folder: string, password: string) => invoke('vault:unlock', folder, password),
     lock: () => invoke('vault:lock'),
+    // R130: only policy state crosses the bridge, never key material.
+    keepState: () => invoke('vault:keepState'),
+    setKeepUnlocked: (enabled: boolean) => invoke('vault:setKeepUnlocked', enabled),
     changePassword: (oldPassword: string, newPassword: string) => invoke('vault:changePassword', oldPassword, newPassword),
     status: () => invoke('vault:status'),
     recents: () => invoke('vault:recents'),

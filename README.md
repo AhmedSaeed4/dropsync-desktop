@@ -56,9 +56,10 @@ Every published version lives there, and the newest one is marked Latest.
 
 - Your vault is encrypted on your machine: PBKDF2-SHA256 key derivation (600,000 iterations)
   plus AES-GCM encryption in 4 MiB chunks. Your password never leaves your computer.
-- One vault password guards everything, and there is no recovery path: if you forget it, the
-  data is unrecoverable. That is deliberate — without the password, nobody can read your
-  vault. Not us, not anyone.
+- Keep your vault password safe. DropSync cannot recover it. By default you need it to
+  open your vault. If you turn on **Keep unlocked**, Windows protects an unlock key on
+  this PC. Anyone using this Windows account can open that vault without the password.
+  Turning it off deletes the saved key and locks the vault immediately.
 - No servers of our own, no accounts. Updates arrive in-app (from 1.0.18 on) and only
   ever with your click - nothing downloads or installs silently.
 - The app's interface makes zero direct network requests; the only outside content it can

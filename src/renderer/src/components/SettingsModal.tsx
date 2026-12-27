@@ -9,7 +9,7 @@ import type { LaunchAtLoginStateDTO } from '../../../preload/apiTypes';
 interface SettingsModalProps {
   onClose: () => void;
   /** Exit door (M7): seal the vault and land on the UnlockScreen. */
-  onLockNow?: () => void;
+  onLockNow?: (alreadyLocked?: boolean) => void;
   /** FIX 3: fired ONLY after a successful move-vault flow so App can refetch (new folder).
    * Every other close path is silent — the modal writes changes through the store live. */
   onVaultMoved?: () => void;
@@ -53,6 +53,34 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+
+  // R130: main owns this PC-only choice. Do not mirror it in vault settings.
+  const [keep, setKeep] = useState<{ available: boolean; enabled: boolean } | null>(null);
+  const [savingKeep, setSavingKeep] = useState(false);
+  const [keepError, setKeepError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    void window.dropsync.vault.keepState().then(state => {
+      if (!cancelled) setKeep(state);
+    }).catch(() => { if (!cancelled) setKeepError('Could not check Keep unlocked.'); });
+    return () => { cancelled = true; };
+  }, [folder]);
+
+  const handleKeep = async (value: string) => {
+    const enabled = value === 'on';
+    if (savingKeep || enabled === keep?.enabled) return;
+    setSavingKeep(true);
+    setKeepError('');
+    try {
+      const state = await window.dropsync.vault.setKeepUnlocked(enabled);
+      setKeep(state);
+      if (!enabled) onLockNow?.(true);
+    } catch (error) {
+      setKeepError(error instanceof Error ? error.message : 'Could not change Keep unlocked.');
+    } finally {
+      setSavingKeep(false);
+    }
+  };
 
   const [moveBusy, setMoveBusy] = useState(false);
   const [moveMessage, setMoveMessage] = useState<string | null>(null);
@@ -170,7 +198,7 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
             </div>
             <button
               onClick={() => void handleMoveVault()}
-              disabled={moveBusy}
+              disabled={moveBusy || savingKeep}
               className={`mt-2 w-full border ${tc.border} ${tc.text} py-2.5 text-sm rounded-lg hover:border-[#1a1a1a] transition-colors ${tc.fontClass} disabled:opacity-50`}
             >
               {moveBusy ? 'Moving…' : 'Move vault to another folder'}
@@ -180,7 +208,8 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
             {/* Exit door (M7): same seal path the idle auto-lock uses. */}
             {onLockNow && (
               <button
-                onClick={onLockNow}
+                onClick={() => onLockNow()}
+                disabled={savingKeep || moveBusy || pwBusy}
                 className={`mt-2 w-full border ${tc.border} ${tc.text} py-2.5 text-sm rounded-lg hover:border-[#1a1a1a] transition-colors ${tc.fontClass} flex items-center justify-center gap-2`}
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
@@ -205,8 +234,37 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
             )}
           </div>
 
-          {/* Auto-lock */}
+          {/* R130: make the Windows account trade-off clear before opting in. */}
           <div>
+            <h3 className={`${tc.fontClass} ${tc.text} font-medium text-sm mb-3`}>Keep unlocked</h3>
+            {keep && (keep.available || keep.enabled) && (
+              <>
+                <p className={`text-xs ${tc.muted} ${tc.fontClass} mb-2`}>
+                  Anyone using this Windows account can open this vault on this PC without its password.
+                </p>
+                <EditorialSelect
+                  theme={theme}
+                  ariaLabel="Keep unlocked"
+                  value={keep.enabled ? 'on' : 'off'}
+                  onChange={(v) => void handleKeep(v)}
+                  disabled={savingKeep || moveBusy || pwBusy}
+                  options={STARTUP_OPTIONS}
+                />
+                {keep.enabled && (
+                  <p className={`text-xs ${tc.muted} ${tc.fontClass} mt-2`}>
+                    Opens at startup. Lock now lasts until restart. Turning this off locks immediately.
+                  </p>
+                )}
+              </>
+            )}
+            {keep && !keep.available && (
+              <p className={`text-xs ${tc.muted} ${tc.fontClass}`}>Windows key protection is unavailable.</p>
+            )}
+            {keepError && <p role="alert" className={`text-xs text-red-600 mt-2 ${tc.fontClass}`}>{keepError}</p>}
+          </div>
+
+          {/* R130: the idle preference is preserved but suspended while kept open. */}
+          {keep && !keep.enabled && <div>
             <h3 className={`${tc.fontClass} ${tc.text} font-medium text-sm mb-3`}>Auto-lock</h3>
             <p className={`text-xs ${tc.muted} ${tc.fontClass} mb-2`}>
               Lock the vault automatically after a period of inactivity.
@@ -218,7 +276,7 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
               onChange={(v) => void handleAutoLock(v)}
               options={AUTO_LOCK_OPTIONS}
             />
-          </div>
+          </div>}
 
           {/* Round 123 — Start with Windows (default ON; the packaged exe registers itself
               in the user's HKCU Run key — the same list Windows shows under Apps → Startup). */}
@@ -226,7 +284,7 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
             <div>
               <h3 className={`${tc.fontClass} ${tc.text} font-medium text-sm mb-3`}>Start with Windows</h3>
               <p className={`text-xs ${tc.muted} ${tc.fontClass} mb-2`}>
-                Start DropSync automatically when you sign in to Windows. The vault always starts locked.
+                Start DropSync automatically when you sign in to Windows. Keep unlocked controls whether your vault opens automatically.
               </p>
               <EditorialSelect
                 theme={theme}
@@ -297,7 +355,7 @@ export function SettingsModal({ onClose, onLockNow, onVaultMoved, onSwitchToClou
               )}
               <button
                 onClick={() => void handleChangePassword()}
-                disabled={pwBusy || !oldPassword || !newPassword}
+                disabled={pwBusy || savingKeep || !oldPassword || !newPassword}
                 className={`w-full ${tc.activePillBg} ${tc.activePillText} py-2.5 text-sm rounded-lg hover:opacity-90 transition-opacity ${tc.fontClass} disabled:opacity-50`}
               >
                 {pwBusy ? 'Changing…' : 'Change password'}

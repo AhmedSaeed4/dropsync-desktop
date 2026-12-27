@@ -1,20 +1,18 @@
-// Round 119 — Quick Jump (web Round 20 #251 + Round 21 #252 port): a hotkey-summoned
-// floating search bar near the mouse pointer. Ctrl+Space searches the CURRENT space's
-// drops; Ctrl+W / Ctrl+Shift+Space / Shift+Space search workspaces. Read-only — picks
-// reuse the app's existing switch/open paths. Desktop deltas vs the web file are
-// annotated inline (Personal null identity, no call type, no membership/deleting
-// states, icon detection via imageSize, loading pick-veto, z-310 layer).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// Round 130, owner-approved Local Spotlight. Keep Quick Jump's shortcuts and
+// pick guards, but center the dialog independently of the last pointer position.
+// The Cloud site owns its own keys. App mounts this component only in Local.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Drop, Workspace } from '../../lib/types';
 import { usePendingDeletions } from '../../lib/pendingDeletions';
 import { useNow } from '../../hooks/useNow';
-import { getEditorialThemeColors } from '../../lib/editorialTheme';
+import { drawingMediaKind, formatFileSize } from '../../lib/dropsHelpers';
+import { getCachedPreviewPayload } from '../../lib/previewPayloadCache';
+import { useVaultStore } from '../../store/vault';
 
 type Theme = 'light' | 'dark' | 'minimal';
 type Mode = 'drops' | 'workspaces';
 type Result = { kind: 'drop'; drop: Drop } | { kind: 'workspace'; workspace: Workspace };
-type IconKind = 'workspace' | 'file' | 'text' | 'link' | 'drawing' | 'image';
 
 interface EditorialQuickJumpProps {
   theme: Theme;
@@ -30,181 +28,120 @@ interface EditorialQuickJumpProps {
 }
 
 const ROW_CAP = 100;
-const BAR_HEIGHT = 38;
-const DROPDOWN_GAP = 8;
-const EDGE = 12;
+const nextTheme = { dark: 'light', light: 'minimal', minimal: 'dark' } as const;
+const themeLabel = { dark: 'Dark', light: 'Light', minimal: 'Minimal' } as const;
+const paths = {
+  search: 'M20.5 20.5 16 16 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0Z',
+  workspaces: 'M5.5 3.5h13a2.5 2.5 0 0 1 2.5 2.5v12a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18V6a2.5 2.5 0 0 1 2.5-2.5ZM10 3.5v17M10 11.5h11',
+  note: 'M6 3.5h12A2.5 2.5 0 0 1 20.5 6v8.5l-6 6H6A2.5 2.5 0 0 1 3.5 18V6A2.5 2.5 0 0 1 6 3.5Zm8.5 17v-4a2 2 0 0 1 2-2h4M8 8.5h8M8 12h4',
+  link: 'm8.5 15.5 7-7M10 6.5 12 4.5a5.3 5.3 0 0 1 7.5 7.5l-2 2M14 17.5l-2 2A5.3 5.3 0 0 1 4.5 12l2-2',
+  file: 'M13.5 2.5H7A2.5 2.5 0 0 0 4.5 5v14A2.5 2.5 0 0 0 7 21.5h10a2.5 2.5 0 0 0 2.5-2.5V8.5l-6-6Zm0 0V7A1.5 1.5 0 0 0 15 8.5h4.5M8.5 13h7M8.5 16.5H13',
+  sheet: 'M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4ZM3 9.5h18M3 14.75h18M9.5 9.5V20',
+  folder: 'M3 9h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Zm0 0V6a2 2 0 0 1 2-2h4l2.5 2.5H19a2 2 0 0 1 2 2V9',
+  enter: 'M20 5v7a3 3 0 0 1-3 3H4m5-5-5 5 5 5',
+  up: 'M12 20V4m-7 7 7-7 7 7',
+  down: 'M12 4v16m-7-7 7 7 7-7',
+  dark: 'M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z',
+  light: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
+  minimal: 'M21 3C18 5 8 3 5 9c-4 8 5 14 11 9 5-4 4-10 5-15ZM3 21l12-12',
+  drawing: 'M17 3l4 4L8 20l-5 1 1-5L17 3z',
+  image: 'M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M16 8h.1',
+};
 
-const palette = {
-  dark: {
-    surface: '#1A1A1A',
-    text: '#F5F2ED',
-    dim: 'rgba(245,242,237,.55)',
-    faint: 'rgba(245,242,237,.38)',
-    line: 'rgba(255,255,255,.10)',
-    strong: 'rgba(255,255,255,.26)',
-    inverse: '#F5F2ED',
-    inverseText: '#1A1A1A',
-    shadow: '0 24px 60px rgba(0,0,0,.55), 0 2px 10px rgba(0,0,0,.35)',
-  },
-  light: {
-    surface: '#FFFFFF',
-    text: '#1A1A1A',
-    dim: '#666666',
-    faint: 'rgba(26,26,26,.38)',
-    line: '#E0E0E0',
-    strong: '#1A1A1A',
-    inverse: '#1A1A1A',
-    inverseText: '#FFFFFF',
-    shadow: '0 24px 60px rgba(26,26,26,.18), 0 2px 10px rgba(26,26,26,.10)',
-  },
-  minimal: {
-    surface: '#C5C9B8',
-    text: '#1A1A1A',
-    dim: '#4A4A4A',
-    faint: 'rgba(26,26,26,.38)',
-    line: '#B0B4A5',
-    strong: '#1A1A1A',
-    inverse: '#1A1A1A',
-    inverseText: '#FFFFFF',
-    shadow: '0 24px 60px rgba(26,26,26,.22), 0 2px 10px rgba(26,26,26,.12)',
-  },
-} as const;
+function Icon({ name }: { name: keyof typeof paths }) {
+  return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={paths[name]} /></svg>;
+}
 
-function resultName(result: Result): string {
+function mediaSlot(drop: Drop) {
+  if (drop.isDrawing) return drawingMediaKind(drop);
+  if (drop.type === 'file' && drop.mimeType?.startsWith('image/')) return 'file';
+  if (drop.type === 'text' && (drop.imageSize || drop.hasImagePayload)) return 'image';
+  return null;
+}
+
+// Use the same media slots and session cache as the drop cards. Only resolve
+// images inside the scrolling viewport. Never read image bytes or remote URLs.
+function Thumbnail({ drop, slot }: { drop: Drop; slot: 'file' | 'image' }) {
+  const { getMediaUrl } = useVaultStore();
+  const tile = useRef<HTMLSpanElement>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const node = tile.current;
+    if (!node) return;
+    let live = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      const cached = getCachedPreviewPayload(drop.id);
+      const url = slot === 'file' ? cached?.fileUrl : cached?.imageUrl;
+      if (url) setSrc(url);
+      else void getMediaUrl(drop.id, slot).then((value) => {
+        if (live) setSrc(value);
+      }).catch(() => { /* A missing payload keeps its fallback icon. */ });
+    }, { root: node.closest('[role="listbox"]') });
+    observer.observe(node);
+    return () => { live = false; observer.disconnect(); };
+  }, [drop.id, slot, getMediaUrl]);
+  return (
+    <span ref={tile} className={src ? 'tile image' : 'tile'}>
+      {src ? <img alt="" src={src} decoding="async" draggable={false} onError={() => setSrc(null)} />
+        : <Icon name={drop.isDrawing ? 'drawing' : 'image'} />}
+    </span>
+  );
+}
+
+function dropDetails(drop: Drop): { icon: keyof typeof paths; label: string } {
+  if (drop.isDrawing) return { icon: 'drawing', label: 'Drawing' };
+  if (drop.type === 'text') {
+    const link = drop.category?.toLowerCase() === 'link' || drop.categories?.some(c => c.toLowerCase() === 'link');
+    return link ? { icon: 'link', label: 'Link' } : { icon: 'note', label: 'Text' };
+  }
+  if (drop.mimeType?.startsWith('image/')) return { icon: 'image', label: 'Image' };
+  if (/\.(xlsx?|csv|ods)$/i.test(drop.name)) return { icon: 'sheet', label: 'Spreadsheet' };
+  if (/\.(zip|rar|7z|tar|gz)$/i.test(drop.name)) return { icon: 'folder', label: 'Archive' };
+  return { icon: 'file', label: /\.pdf$/i.test(drop.name) ? 'PDF' : 'File' };
+}
+
+const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+function resultName(result: Result) {
   return result.kind === 'workspace' ? result.workspace.name : result.drop.name;
 }
 
-function dropIconKind(drop: Drop): IconKind {
-  if (drop.isDrawing) return 'drawing';
-  // Desktop delta: attached images are metadata-only on list drops (imageUrl is rarely
-  // populated before fetch; imageSize is the reliable marker — plan A6).
-  if (drop.mimeType?.startsWith('image/') || drop.imageSize || drop.imageUrl) return 'image';
-  if (drop.type === 'file') return 'file';
-  if (drop.category?.toLowerCase() === 'link' || drop.categories?.some((category) => category.toLowerCase() === 'link')) return 'link';
-  return 'text';
+function ResultContent({ result, active, currentSpaceId }: {
+  result: Result; active: boolean; currentSpaceId: string | null;
+}) {
+  const drop = result.kind === 'drop' ? result.drop : null;
+  const slot = drop && mediaSlot(drop);
+  const { icon, label } = drop ? dropDetails(drop) : { icon: 'workspaces' as const, label: 'Workspace' };
+  const bytes = drop?.type === 'file' ? drop.fileSize : drop?.imageSize;
+  const current = result.kind === 'workspace' && result.workspace.id === currentSpaceId;
+  const date = result.kind === 'workspace' ? result.workspace.createdAt : result.drop.createdAt;
+  const stamp = Number.isFinite(date.getTime()) ? shortDate.format(date) : '';
+  return (
+    <>
+      {drop && slot
+        ? <Thumbnail key={slot + (drop.contentSha256s?.[slot] ?? '')} drop={drop} slot={slot} />
+        : <span className="tile"><Icon name={icon} /></span>}
+      <span className="copy">
+        <b>{resultName(result)}</b>
+        <small>{current ? 'Current workspace' : label}{bytes != null && ' \u00b7 ' + formatFileSize(bytes)}</small>
+      </span>
+      <span className="trailing" aria-hidden="true">{active ? <Icon name="enter" /> : stamp}</span>
+    </>
+  );
 }
 
-function ResultIcon({ kind }: { kind: IconKind }) {
-  const common = { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6 };
-  if (kind === 'workspace') {
-    return <svg {...common} aria-hidden="true"><rect x="7" y="7" width="10" height="10" transform="rotate(45 12 12)" /></svg>;
-  }
-  if (kind === 'file') {
-    return <svg {...common} aria-hidden="true"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" /></svg>;
-  }
-  if (kind === 'link') {
-    return <svg {...common} aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.6l-1.4 1.4M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.6l1.4-1.4" /></svg>;
-  }
-  if (kind === 'drawing') {
-    return <svg {...common} aria-hidden="true"><path d="M17 3l4 4L8 20l-5 1 1-5L17 3z" /></svg>;
-  }
-  if (kind === 'image') {
-    return <svg {...common} aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M4 18l5-5 4 4 3-3 4 4" /></svg>;
-  }
-  return <svg {...common} aria-hidden="true"><path d="M5 5h14M5 9.5h14M5 14h9M5 18.5h6" /></svg>;
-}
-
-function placeAt(pointer: { x: number; y: number } | null) {
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const width = Math.min(486, Math.max(0, viewportWidth - EDGE * 2));
-  const anchorX = pointer?.x ?? viewportWidth / 2;
-  const anchorY = pointer?.y ?? viewportHeight / 2;
-  let left = anchorX + 18;
-  if (left + width > viewportWidth - EDGE) left = anchorX - width - 18;
-  left = Math.min(Math.max(EDGE, left), Math.max(EDGE, viewportWidth - width - EDGE));
-
-  const desiredListHeight = Math.min(316, Math.max(80, viewportHeight - EDGE * 2 - BAR_HEIGHT - DROPDOWN_GAP));
-  let top = anchorY + 22;
-  const bottomLimit = viewportHeight - EDGE - BAR_HEIGHT - DROPDOWN_GAP - desiredListHeight;
-  if (top > bottomLimit) top = Math.max(EDGE, bottomLimit);
-  const maxListHeight = Math.max(48, Math.min(316, viewportHeight - top - BAR_HEIGHT - DROPDOWN_GAP - EDGE));
-  return { left, top, width, maxListHeight };
-}
-
-export function EditorialQuickJump({
-  theme,
-  currentSpaceId,
-  workspaces,
-  drops,
-  dropsLoading,
-  blocked,
-  onSwitchWorkspace,
-  onOpenRootDrop,
-}: EditorialQuickJumpProps) {
-  const colors = palette[theme];
-  const tc = getEditorialThemeColors(theme);
-  const now = useNow().getTime();
-  const { pending, tombstone } = usePendingDeletions();
-  const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<Mode>('drops');
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState(0);
-  const [entered, setEntered] = useState(false);
-  const [position, setPosition] = useState({ left: EDGE, top: EDGE, width: 486, maxListHeight: 316 });
-  const pointerRef = useRef<{ x: number; y: number } | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
+// The shortcut listener stays light while closed. Mounting the search session
+// only while visible resets its query, timer and thumbnails on block or lock.
+export function EditorialQuickJump(props: EditorialQuickJumpProps) {
+  const { blocked, currentSpaceId } = props;
+  const [mode, setMode] = useState<Mode | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const previousSpaceRef = useRef(currentSpaceId);
-
-  const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    setEntered(false);
-    setQuery('');
-    setSelected(0);
-    if (restoreFocus) {
-      const previous = previousFocusRef.current;
-      window.requestAnimationFrame(() => {
-        if (previous?.isConnected) previous.focus({ preventScroll: true });
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    const onMove = (event: PointerEvent) => {
-      pointerRef.current = { x: event.clientX, y: event.clientY };
-    };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onMove);
-  }, []);
-
-  useEffect(() => {
-    if (!blocked) return;
-    const frame = window.requestAnimationFrame(() => close(false));
-    return () => window.cancelAnimationFrame(frame);
-  }, [blocked, close]);
-
-  useEffect(() => {
-    if (previousSpaceRef.current === currentSpaceId) return;
-    previousSpaceRef.current = currentSpaceId;
-    const frame = window.requestAnimationFrame(() => close(false));
-    return () => window.cancelAnimationFrame(frame);
-  }, [currentSpaceId, close]);
-
-  useEffect(() => {
-    if (!open || blocked) return;
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus({ preventScroll: true });
-      setEntered(true);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, blocked]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) close(false);
-    };
-    const onResize = () => close(false);
-    document.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('resize', onResize);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [open, close]);
+  const previousSpace = useRef(currentSpaceId);
+  useLayoutEffect(() => {
+    if (blocked || previousSpace.current !== currentSpaceId) setMode(null);
+    previousSpace.current = currentSpaceId;
+  }, [blocked, currentSpaceId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -218,64 +155,79 @@ export function EditorialQuickJump({
       if (ctrlOnly && !event.shiftKey && event.code === 'KeyW') requested = 'workspaces';
       if (ctrlOnly && event.shiftKey && event.code === 'Space') requested = 'workspaces';
       if (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Space') requested = 'workspaces';
-      if (requested) {
-        if (editable && !ownInput) return;
-        event.preventDefault();
-        if (open && mode === requested) {
-          close(true);
-          return;
-        }
-        if (!open) {
-          previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          setPosition(placeAt(pointerRef.current));
-          setEntered(false);
-        }
-        setMode(requested);
-        setQuery('');
-        setSelected(0);
-        setOpen(true);
-        inputRef.current?.focus({ preventScroll: true });
-      } else if (event.key === 'Escape' && open) {
-        event.preventDefault();
-        close(true);
-      }
+      if (!requested || (editable && !ownInput)) return;
+      event.preventDefault();
+      setMode(current => current === requested ? null : requested);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [blocked, open, mode, close]);
+  }, [blocked]);
+
+  if (!mode || blocked || previousSpace.current !== currentSpaceId) return null;
+  return createPortal(
+    <Spotlight {...props} mode={mode} setMode={setMode} inputRef={inputRef} />,
+    document.body,
+  );
+}
+
+function Spotlight({
+  theme, currentSpaceId, workspaces, drops, dropsLoading, onSwitchWorkspace, onOpenRootDrop,
+  mode, setMode, inputRef,
+}: EditorialQuickJumpProps & {
+  mode: Mode;
+  setMode: (value: Mode | null) => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const { currentSpaceName, setTheme } = useVaultStore();
+  const { pending, tombstone } = usePendingDeletions();
+  const now = useNow().getTime();
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Native modality keeps Tab inside the panel and restores prior focus on close.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  useLayoutEffect(() => {
+    setQuery('');
+    setSelected(0);
+    inputRef.current?.focus({ preventScroll: true });
+  }, [mode, inputRef]);
 
   const normalized = query.trim().toLowerCase();
-  const visible = open && !blocked;
-  const results = useMemo(() => {
-    if (!normalized) return [] as Result[];
-    // Desktop deltas (plan A6): no `deleting`/membership states exist locally (drop them);
-    // currentSpaceId === null IS Personal — no truthiness gate, null matches null; there is
-    // no 'call' drop type.
-    const candidates: Result[] = mode === 'workspaces'
-      ? workspaces.map((workspace) => ({ kind: 'workspace' as const, workspace }))
-      : drops
-        .filter((drop) => (
-          drop.workspaceId === currentSpaceId &&
-          !pending.has(drop.id) &&
-          !tombstone.has(drop.id) &&
-          (!drop.expiresAt || drop.expiresAt.getTime() > now)
-        ))
-        .map((drop) => ({ kind: 'drop' as const, drop }));
+  const eligible = useMemo(() => dropsLoading ? [] : drops.filter(drop =>
+    drop.workspaceId === currentSpaceId && !pending.has(drop.id) && !tombstone.has(drop.id) &&
+    (!drop.expiresAt || drop.expiresAt.getTime() > now)
+  ), [dropsLoading, drops, currentSpaceId, pending, tombstone, now]);
+
+  const { results, matches } = useMemo(() => {
     const starts: Result[] = [];
     const contains: Result[] = [];
-    for (const candidate of candidates) {
-      const name = resultName(candidate).toLowerCase();
-      if (name.startsWith(normalized)) starts.push(candidate);
-      else if (name.includes(normalized)) contains.push(candidate);
+    let matches = 0;
+    function consider(result: Result) {
+      const name = normalized ? resultName(result).toLowerCase() : '';
+      const index = name.indexOf(normalized);
+      if (index === -1) return;
+      matches++;
+      const list = index === 0 ? starts : contains;
+      if (list.length < ROW_CAP) list.push(result);
     }
-    return starts.concat(contains).slice(0, ROW_CAP);
-  }, [normalized, mode, workspaces, currentSpaceId, drops, pending, tombstone, now]);
+    if (mode === 'drops') eligible.forEach(drop => consider({ kind: 'drop', drop }));
+    else workspaces.forEach(workspace => consider({ kind: 'workspace', workspace }));
+    return { results: starts.concat(contains).slice(0, ROW_CAP), matches };
+  }, [normalized, mode, eligible, workspaces]);
 
-  const activeIndex = results.length ? Math.min(selected, results.length - 1) : 0;
-  useEffect(() => {
-    if (!visible || !normalized || !results.length) return;
-    rowRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
-  }, [visible, normalized, results, activeIndex]);
+  const activeIndex = Math.min(selected, Math.max(0, results.length - 1));
+  useLayoutEffect(() => {
+    listRef.current?.scrollTo(0, 0);
+  }, [mode, normalized]);
+  useLayoutEffect(() => {
+    listRef.current?.children[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, mode, normalized]);
 
   const pick = (index: number) => {
     const chosen = results[index];
@@ -283,7 +235,7 @@ export function EditorialQuickJump({
     if (chosen.kind === 'workspace') {
       const workspace = workspaces.find((candidate) => candidate.id === chosen.workspace.id);
       if (!workspace) return; // removed between query and pick — no-op
-      close(false);
+      setMode(null);
       onSwitchWorkspace(workspace.id);
       return;
     }
@@ -293,115 +245,228 @@ export function EditorialQuickJump({
     if (!drop || dropsLoading || drop.workspaceId !== currentSpaceId ||
         pending.has(drop.id) || tombstone.has(drop.id) ||
         (drop.expiresAt && drop.expiresAt.getTime() <= Date.now())) return;
-    close(false);
+    setMode(null);
     onOpenRootDrop(drop);
   };
 
+  const label = mode === 'drops' ? 'Search drops' : 'Search workspaces';
+  const loading = mode === 'drops' && dropsLoading;
+  const hint = normalized
+    ? (matches > ROW_CAP ? 'First ' + ROW_CAP + ' of ' + matches : matches + (matches === 1 ? ' result' : ' results'))
+    : mode === 'drops' ? currentSpaceName : 'All workspaces';
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Escape') {
+    if (event.nativeEvent.isComposing || !results.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    } else if (event.key === 'ArrowDown' && normalized && results.length) {
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setSelected((activeIndex + delta + results.length) % results.length);
+    } else if (event.key === 'Enter') {
       event.preventDefault();
-      setSelected((current) => (Math.min(current, results.length - 1) + 1) % results.length);
-    } else if (event.key === 'ArrowUp' && normalized && results.length) {
-      event.preventDefault();
-      setSelected((current) => (Math.min(current, results.length - 1) - 1 + results.length) % results.length);
-    } else if (event.key === 'Enter' && normalized) {
-      event.preventDefault();
-      if (results.length) pick(activeIndex);
+      pick(activeIndex);
     }
   };
 
-  if (!visible) return null;
-
-  // Desktop delta: null space = Personal (valid) — the web's "Choose a workspace to search
-  // drops" line does not apply (planner ruling 2).
-  const emptyMessage = mode === 'workspaces'
-    ? 'No workspaces match'
-    : dropsLoading
-      ? 'Loading drops…'
-      : 'No drops match';
-
-  return createPortal(
-    <div
-      ref={rootRef}
-      role="search"
-      aria-label="Quick Jump"
-      className={'fixed z-[310] font-[family-name:var(--font-inter)] transition-[opacity,transform] duration-[140ms] ease-out motion-reduce:transition-none ' +
-        (entered ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-[3px] scale-[.98]')}
-      style={{ left: position.left, top: position.top, width: position.width }}
+  return (
+    <dialog ref={dialogRef} className="ds-spotlight" data-theme={theme} aria-label="Spotlight search"
+      onCancel={event => { event.preventDefault(); setMode(null); }}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          setMode(null);
+        }
+      }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const r = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) setMode(null);
+      }}
     >
-      <div
-        className={`relative flex w-full items-center border pl-10 pr-4 py-2 text-sm ${tc.cardBg} ${tc.border} ${tc.text} ${tc.fontClass} ${tc.roundedClass} focus-within:outline-none focus-within:ring-1 focus-within:ring-[#1A1A1A]/20 transition-colors`}
-        style={{ boxShadow: colors.shadow }}
-      >
-        <svg
-          className={`absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 ${tc.muted}`}
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          strokeWidth={1.5}
-          aria-hidden="true"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-        </svg>
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          onChange={(event) => { setQuery(event.target.value); setSelected(0); }}
-          onKeyDown={onInputKeyDown}
-          placeholder={mode === 'workspaces' ? 'Search workspaces...' : 'Search drops...'}
-          aria-label={mode === 'workspaces' ? 'Search workspaces' : 'Search drops'}
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={!!normalized}
-          aria-controls="editorial-quick-jump-results"
-          aria-activedescendant={results.length && normalized ? 'editorial-quick-jump-row-' + activeIndex : undefined}
-          autoComplete="off"
-          spellCheck={false}
-          className={`w-full bg-transparent border-none outline-none text-sm caret-current ${theme === 'dark' ? 'placeholder:text-white/30' : 'placeholder:text-[#1A1A1A]/30'}`}
-        />
+      <style>{spotlightStyles}</style>
+      <div className="field">
+        <Icon name="search" />
+        <input ref={inputRef} value={query} onChange={event => { setQuery(event.target.value); setSelected(0); }}
+          onKeyDown={onInputKeyDown} placeholder={label + '...'} aria-label={label} role="combobox"
+          aria-autocomplete="list" aria-expanded="true" aria-controls="editorial-quick-jump-results"
+          aria-activedescendant={results.length ? 'quick-result-' + activeIndex : undefined}
+          autoComplete="off" spellCheck={false} />
+        <button type="button" className="escape" aria-label="Close Spotlight" onClick={() => setMode(null)}>Esc</button>
       </div>
-      <div
-        id="editorial-quick-jump-results"
-        role="listbox"
-        aria-label={mode === 'workspaces' ? 'Matching workspaces' : 'Matching drops'}
-        aria-hidden={!normalized}
-        className={'absolute left-0 right-0 top-[calc(100%+8px)] rounded-lg border overflow-hidden transition-[opacity,transform] duration-[160ms] ease-out motion-reduce:transition-none ' +
-          (normalized ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto' : 'opacity-0 -translate-y-[6px] scale-[.985] pointer-events-none')}
-        style={{ backgroundColor: colors.surface, borderColor: colors.line, boxShadow: colors.shadow }}
-      >
-        <div className="overflow-y-auto py-[5px]" style={{ maxHeight: position.maxListHeight }}>
-          {results.length ? results.map((result, index) => {
-            const active = index === activeIndex;
-            const kind = result.kind === 'workspace' ? 'workspace' : dropIconKind(result.drop);
-            return (
-              <button
-                key={result.kind === 'workspace' ? 'workspace-' + result.workspace.id : 'drop-' + result.drop.id}
-                id={'editorial-quick-jump-row-' + index}
-                ref={(node) => { rowRefs.current[index] = node; }}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onMouseEnter={() => setSelected(index)}
-                onClick={() => pick(index)}
-                className="flex w-full items-center gap-[11px] px-[15px] py-[9px] text-left cursor-default font-[family-name:var(--font-inter)]"
-                style={{ backgroundColor: active ? colors.inverse : 'transparent', color: active ? colors.inverseText : colors.text }}
-              >
-                <span className="shrink-0 flex" style={{ color: active ? colors.inverseText : colors.dim }}><ResultIcon kind={kind} /></span>
-                <span className="min-w-0 truncate text-[14px] font-medium">{resultName(result)}</span>
-              </button>
-            );
-          }) : (
-            <p className="px-[15px] py-5 text-center text-[12.5px]" style={{ color: colors.dim }}>{emptyMessage}</p>
-          )}
-        </div>
+      <div className="modes" role="group" aria-label="Search in">
+        <button type="button" className="mode" aria-pressed={mode === 'drops'} title="Ctrl + Space"
+          onClick={() => { setMode('drops'); inputRef.current?.focus(); }}>
+          Drops<small>{dropsLoading ? '\u2026' : eligible.length}</small>
+        </button>
+        <button type="button" className="mode" aria-pressed={mode === 'workspaces'} title="Shift + Space"
+          onClick={() => { setMode('workspaces'); inputRef.current?.focus(); }}>
+          Workspaces<small>{workspaces.length}</small>
+        </button>
+        <span className="hint" role="status">{loading ? 'Loading...' : hint}</span>
       </div>
-    </div>,
-    document.body,
+      <div ref={listRef} className="options" id="editorial-quick-jump-results" role="listbox" aria-label={label}>
+        {results.length ? results.map((result, index) => (
+          <div key={result.kind === 'workspace' ? 'workspace-' + result.workspace.id : 'drop-' + result.drop.id}
+            className="result" role="option" aria-selected={index === activeIndex} id={'quick-result-' + index}
+            onPointerMove={event => { if (event.pointerType === 'mouse' && activeIndex !== index) setSelected(index); }}
+            onMouseDown={event => event.preventDefault()} onClick={() => pick(index)}>
+            <ResultContent result={result} active={index === activeIndex} currentSpaceId={currentSpaceId} />
+          </div>
+        )) : (
+          <div className="empty" role="presentation">
+            <Icon name="search" />
+            <strong>{loading ? 'Loading drops...' : normalized ? 'No ' + mode + ' match' : 'No ' + mode + ' yet'}</strong>
+            {normalized && !loading && 'Try a different name.'}
+          </div>
+        )}
+      </div>
+      <footer>
+        <button type="button" className="theme" title="Switch app theme"
+          onClick={() => { setTheme(nextTheme[theme]); inputRef.current?.focus(); }}>
+          <Icon name={theme} />{themeLabel[theme]}
+        </button>
+        <span className="keyhelp"><kbd><Icon name="up" /></kbd><kbd><Icon name="down" /></kbd>Navigate</span>
+        <span className="keyhelp"><kbd><Icon name="enter" /></kbd>{mode === 'drops' ? 'Open' : 'Switch'}</span>
+      </footer>
+    </dialog>
   );
 }
+
+// Scope the approved surface to the portaled dialog. No shared overlay, drag
+// region, app theme or Cloud stylesheet needs to change.
+const spotlightStyles = `
+@keyframes ds-spotlight-in { from { opacity: 0; } to { opacity: 1; } }
+dialog.ds-spotlight {
+  --ink: #fafafa;
+  --sub: #a4a4a5;
+  --panel: rgba(22,22,23,.93);
+  --line: #ffffff18;
+  --outline: #ffffff24;
+  --selection: #ffffff18;
+  --mask: rgba(0,0,0,.55);
+  --shadow: 0 20px 65px #0006, 0 4px 14px #0002;
+  --active: #faf7f2;
+  --active-text: #0d0d0d;
+  --count: rgb(13 13 13 / 55%);
+  --inactive: rgb(250 247 242 / 60%);
+  --muted: #888;
+  --hover: rgb(250 247 242 / 10%);
+
+  &[data-theme=light], &[data-theme=minimal] {
+    --ink: #1a1a1a;
+    --sub: #626262;
+    --panel: rgba(255,255,252,.94);
+    --line: #00000016;
+    --outline: #00000020;
+    --selection: #17171310;
+    --mask: rgba(0,0,0,.35);
+    --shadow: 0 18px 65px #16161026, 0 4px 14px #1616100c;
+    --active: #1a1a1a;
+    --active-text: #faf7f2;
+    --count: rgb(250 247 242 / 70%);
+    --inactive: #666;
+    --muted: #666;
+    --hover: rgb(26 26 26 / 10%);
+  }
+  &[data-theme=minimal] {
+    --sub: #494d42;
+    --panel: rgba(213,217,202,.94);
+    --selection: #1c260f17;
+    --inactive: #4a4a4a;
+    --muted: #4a4a4a;
+  }
+
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(616px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  font: 14px var(--font-inter);
+  &, & * { -webkit-app-region: no-drag; }
+  &[open] { display: flex; flex-direction: column; }
+  &::backdrop { background: var(--mask); backdrop-filter: blur(4px); }
+  @media (prefers-reduced-motion: no-preference) {
+    &[open], &::backdrop { animation: ds-spotlight-in 220ms ease-out; }
+  }
+  button, input { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+  button { cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  svg {
+    display: block; flex: none; width: 18px; height: 18px;
+    stroke: currentColor; stroke-width: 1.65; fill: none; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .field, .result, .modes, .mode, footer, .keyhelp, .theme, .tile {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .field { flex: none; padding: 0 21px; height: 50px; border-bottom: 1px solid var(--line); }
+  .field svg { height: 16px; width: 16px; color: var(--sub); }
+  input { outline: none; min-width: 0; flex: 1; font: 400 15px var(--font-raleway); height: 100%; }
+  input::placeholder { color: var(--sub); opacity: 1; }
+  kbd, .escape {
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--outline); border-radius: 5px; min-width: 21px;
+    height: 20px; padding: 0 4px; color: var(--sub); font: 400 11px var(--font-inter);
+  }
+  .escape { height: 24px; padding: 0 7px; border-radius: 6px; }
+  .escape:hover, .theme:hover { color: var(--ink); background: var(--line); }
+  .modes { flex: none; gap: 12px; padding: 16px 17px; }
+  .mode, .theme, .hint, .result small, .trailing { font-family: var(--font-raleway); }
+  .mode {
+    font-size: 12px; gap: 6px; line-height: 16px; padding: 6px 12px; font-weight: 400;
+    border-radius: 6px; color: var(--inactive); transition: background-color 150ms, color 150ms;
+  }
+  .mode small { font-size: 10px; color: var(--muted); }
+  .mode[aria-pressed=false]:hover { background: var(--hover); }
+  .mode[aria-pressed=true] { background: var(--active); color: var(--active-text); }
+  .mode[aria-pressed=true] small { color: var(--count); }
+  .hint {
+    margin-left: auto; padding-right: 7px; color: var(--sub); font-size: 11.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .options {
+    flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin;
+    scrollbar-color: var(--outline) transparent; margin: 0 9px 14px;
+    padding: 0 1px; overscroll-behavior: contain; height: 285px;
+  }
+  .result {
+    height: 57px; gap: 13px; border-radius: 6px; padding: 0 14px 0 11px;
+    cursor: pointer; user-select: none; color: var(--ink);
+  }
+  .result[aria-selected=true] { background: var(--selection); }
+  .tile {
+    border-radius: 6px; color: color-mix(in srgb,var(--ink) 76%,var(--sub)); background: var(--line);
+    width: 35px; height: 35px; flex: none; justify-content: center; overflow: hidden;
+  }
+  .tile.image { background: transparent; }
+  .tile svg { width: 19px; height: 19px; stroke-width: 1.7; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .copy { min-width: 0; display: grid; gap: 4px; }
+  .copy b, .copy small { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .copy b { font-size: 14px; line-height: 18px; font-weight: 500; }
+  .copy small { font-size: 12px; line-height: 15px; color: var(--sub); }
+  .trailing { margin-left: auto; font-size: 11.5px; white-space: nowrap; color: var(--sub); }
+  .trailing svg { width: 17px; }
+  .empty {
+    height: 100%; display: grid; align-content: center; justify-items: center;
+    gap: 8px; text-align: center; color: var(--sub); font-size: 13px;
+  }
+  .empty svg { width: 24px; height: 24px; margin-bottom: 6px; }
+  .empty strong { font-weight: 500; color: var(--ink); font-size: 15px; }
+  footer {
+    height: 46px; flex: none; border-top: 1px solid var(--line);
+    padding: 0 21px 0 14px; color: var(--sub); font-size: 11.5px; gap: 24px;
+  }
+  .keyhelp { gap: 6px; }
+  .keyhelp kbd + kbd { margin-left: -3px; }
+  kbd svg { height: 13px; width: 13px; stroke-width: 1.9; }
+  .theme { gap: 7px; padding: 7px; border-radius: 6px; margin-right: auto; }
+  .theme svg { height: 15px; width: 15px; }
+}
+`;

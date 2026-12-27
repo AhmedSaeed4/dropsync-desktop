@@ -265,6 +265,8 @@ export interface CloudController {
   /** D-25 - idempotent pill-priority assertion: re-add the pill as the topmost child view.
    * NEVER calls a main-renderer focus() - that is the proven hit-test poison. */
   assertPillPriority(): void;
+  /** R130: restore the site's keyboard after Windows reactivates the shell. */
+  focusShownSite(): void;
   /** Probe data for DROPSYNC_CLOUD_DEV: did-finish-load latency for the site origin, if loaded. */
   probeState(): { readyMs: number | null; url: string | null };
   /** f_c1_isolationGuard — evaluate INSIDE the cloud contents (I1: no bridge may exist), now
@@ -2611,6 +2613,12 @@ const setPillMode = (mode: PillMode): void => {
     show,
     hide,
     isVisible: () => shown,
+    focusShownSite: () => {
+      // R130: same child as show(). Never focus the Local renderer (D-25).
+      if (shown && view && !mainWindow.isDestroyed() && !view.webContents.isDestroyed()) {
+        view.webContents.focus();
+      }
+    },
     syncBounds,
     stableBounds,
     refreshTheme: (): void => { if (!shown) applyThemeOverlay(); },

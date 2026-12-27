@@ -43,6 +43,8 @@ import {
   type VaultSpace,
 } from './vaultTypes.ts';
 import { sweepOrphanBlobs } from './dropOps.ts';
+import type { StayUnlocked } from '../stayUnlocked.ts';
+import { createEnvelopeDecryptTransform, type EnvelopeHeaderShape } from './envelope.ts';
 
 const VAULT_DIR_NAME = 'DropSync.vault';
 const VAULT_FILE_NAME = 'vault.vmeta';
@@ -157,13 +159,54 @@ interface MediaTokenEntry {
   totalBytes: number;
 }
 
+// R130: a replaced vault at the same path can have a different data key. Consume
+// both sides of the existing decrypt transform together, so authentication failure
+// rejects a single promise even if the writer and reader fail at the same time.
+async function openSavedIndex(dek: CryptoKey, region: Uint8Array<ArrayBuffer>): Promise<VaultIndex | null> {
+  if (region.length < 4) return null;
+  const length = new DataView(region.buffer, region.byteOffset).getUint32(0, true);
+  if (!length || length > 64 * 1024 || length + 4 > region.length) return null;
+  const header = region.slice(4, 4 + length);
+  const shape = JSON.parse(new TextDecoder().decode(header)) as EnvelopeHeaderShape;
+  if (shape?.cipher !== 'AES-256-GCM-CHUNKED') return null;
+  const body = new Blob([region.subarray(4 + length)]).stream();
+  const stream = body.pipeThrough(createEnvelopeDecryptTransform(dek, shape, header));
+  const index = await new Response(stream).json() as VaultIndex;
+  return index?.version === 1 && Array.isArray(index.drops) ? index : null;
+}
+
 export class VaultManager {
+  // R130: this binding is session state, never a field of the persisted index.
+  private binding: string | null = null;
+  private readonly saved?: StayUnlocked;
+
+  constructor(saved?: StayUnlocked) {
+    this.saved = saved;
+  }
+
+  keepState(): { available: boolean; enabled: boolean } {
+    return { available: this.saved?.available() ?? false, enabled: this.binding !== null };
+  }
+
+  async setKeepUnlocked(enabled: boolean): Promise<void> {
+    if (!this.saved || !this.keys || !this.folder) throw new Error('Unlock the vault first.');
+    if (enabled) {
+      const id = this.saved.id(this.folder);
+      this.saved.save(this.folder, this.keys.dekRaw);
+      this.binding = id;
+    } else {
+      // R130: retain the binding in memory so OFF works even after drive removal.
+      if (this.binding) this.saved.remove(this.binding);
+      await this.lock();
+    }
+  }
+
   private fsmod: BlobFs = makeNodeBlobFs(fsp);
   private folder: string | null = null;
   private header: VaultHeader | null = null;
   private headerBytes: Uint8Array<ArrayBuffer> | null = null;
   private verifier: Uint8Array<ArrayBuffer> | null = null;
-  private keys: UnlockedKeys | null = null;
+  private keys: Pick<UnlockedKeys, 'dek' | 'dekRaw'> | null = null;
   private index: VaultIndex | null = null;
 
   private snapshotRegionLength = 0;
@@ -217,6 +260,7 @@ export class VaultManager {
     if (this.folder !== folder) {
       // Switching folders abandons any in-memory state for the previous one.
       this.folder = folder;
+      this.binding = null;
       this.keys = null;
       this.index = null;
       this.header = null;
@@ -250,6 +294,7 @@ export class VaultManager {
     this.header = created.header;
     this.headerBytes = created.headerBytes;
     this.verifier = created.verifier;
+    this.binding = null; // R130: a new vault always starts with the switch off.
     this.keys = created.keys;
     this.index = newIndex();
 
@@ -261,6 +306,25 @@ export class VaultManager {
   }
 
   async unlock(folder: string, password: string): Promise<void> {
+    if (typeof password !== 'string') throw new Error(WRONG_VAULT_PASSWORD_MESSAGE);
+    await this.openVault(folder, password);
+  }
+
+  // R130: called once at boot in main, never exposed as an IPC capability.
+  async resumeAtStartup(folder: string): Promise<boolean> {
+    const raw = this.saved?.load(folder);
+    if (!raw) return false;
+    try {
+      await this.openVault(folder, raw);
+      return true;
+    } catch {
+      raw.fill(0);
+      await this.lock();
+      return false;
+    }
+  }
+
+  private async openVault(folder: string, credential: string | Uint8Array<ArrayBuffer>): Promise<void> {
     if (this.keys) await this.lock();
     const vaultFile = pathMod.join(folder, VAULT_DIR_NAME, VAULT_FILE_NAME);
     let raw: Buffer;
@@ -281,7 +345,12 @@ export class VaultManager {
     if (ivCtLen < 16 || buf.length < verifierEnd) throw new Error(WRONG_VAULT_PASSWORD_MESSAGE);
     const verifierBlock = buf.slice(headerBytesLength, verifierEnd);
 
-    const keys = await unlockVaultKeys(password, header, buf.slice(0, headerBytesLength) as Uint8Array<ArrayBuffer>, verifierBlock);
+    const keys = typeof credential === 'string'
+      ? await unlockVaultKeys(credential, header, buf.slice(0, headerBytesLength), verifierBlock)
+      : {
+          dekRaw: credential,
+          dek: await crypto.subtle.importKey('raw', credential, 'AES-GCM', false, ['encrypt', 'decrypt']),
+        };
     if (!keys) throw new Error(WRONG_VAULT_PASSWORD_MESSAGE);
 
     // Snapshot region: [u32le len][bytes…]
@@ -292,7 +361,9 @@ export class VaultManager {
     if (snapLen > buf.length - snapStart) throw new Error('The vault index is missing or damaged.');
     const snapshotRegion = buf.slice(snapStart, snapStart + snapLen);
 
-    const index = await openIndexRegion(keys.dek, snapshotRegion);
+    const index = typeof credential === 'string'
+      ? await openIndexRegion(keys.dek, snapshotRegion)
+      : await openSavedIndex(keys.dek, snapshotRegion);
     if (!index) throw new Error('The vault index is missing or damaged.');
 
     // Journal replay + torn-tail repair.
@@ -320,6 +391,9 @@ export class VaultManager {
     this.header = header;
     this.headerBytes = buf.slice(0, headerBytesLength) as Uint8Array<ArrayBuffer>;
     this.verifier = verifierBlock;
+    // R130: Lock now ends this session only. Password entry restores the idle policy.
+    this.binding = this.saved && (typeof credential !== 'string' || this.saved.matches(folder, keys.dekRaw))
+      ? this.saved.id(folder) : null;
     this.keys = keys;
     this.index = index;
     this.snapshotRegionLength = snapLen;
@@ -341,6 +415,7 @@ export class VaultManager {
       clearTimeout(this.compactTimer);
       this.compactTimer = null;
     }
+    this.binding = null;
     this.keys = null;
     this.index = null;
     this.header = null;
@@ -442,6 +517,24 @@ export class VaultManager {
       throw new Error('There is already a vault in that folder.');
     }
     await this.flushNow();
+    // R130: retire the old binding before relocation. Rebind where the vault ended
+    // up, including a failed move. A storage failure leaves password-only access.
+    const rebind = this.binding;
+    if (rebind) {
+      this.saved!.remove(rebind);
+      this.binding = null;
+    }
+    try {
+      await this.relocate(currentVaultDir, newVaultDir);
+      this.folder = newParentFolder;
+    } finally {
+      if (rebind && this.keys) {
+        try { await this.setKeepUnlocked(true); } catch { /* stay off */ }
+      }
+    }
+  }
+
+  private async relocate(currentVaultDir: string, newVaultDir: string): Promise<void> {
     try {
       await fsp.rename(currentVaultDir, newVaultDir);
     } catch {
@@ -449,7 +542,6 @@ export class VaultManager {
       await copyDirRecursive(currentVaultDir, newVaultDir);
       await fsp.rm(currentVaultDir, { recursive: true, force: true });
     }
-    this.folder = newParentFolder;
   }
 
   // ------------------------------------------------------------------ persistence plumbing
@@ -919,6 +1011,7 @@ export class VaultManager {
       // C2l FIX 2 — `?? 10` collapsed the STORED "Off" (null) into 10 minutes, silently locking
       // despite Off and making the null guard below unreachable. Undefined (never set) still
       // falls back to the 10-minute default; an explicit Off now reaches the guard and stays off.
+      if (this.binding) return; // R130: suspend idle lock without changing the vault preference.
       const stored = this.index?.settings.autoLockMinutes;
       const minutes = stored === undefined ? 10 : stored;
       if (minutes === null || minutes <= 0) return;

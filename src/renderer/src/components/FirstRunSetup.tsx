@@ -46,8 +46,10 @@ export function FirstRunSetup({ theme, folder, onPickFolder, onRecent, onCreate,
   };
 
   return (
-    <div className={`min-h-screen ${tc.bg} flex flex-col transition-colors duration-500`}>
-      <main className="flex-1 flex flex-col items-center justify-center px-8 relative">
+    // R130 owner follow-up: fill the space below the band. Equal spacers center the
+    // form, but the lower one reserves the footer even in a short window.
+    <div className={`h-full ${tc.bg} overflow-y-auto transition-colors duration-500`}>
+      <main className="min-h-full flex flex-col items-center px-8 relative before:flex-1 before:min-h-2 after:flex-1 after:min-h-16">
         <div className="max-w-md text-center w-full">
           <div className={`text-2xl font-medium tracking-tight ${tc.fontClass} ${tc.text} mb-8`}>
             <span className="inline-block mr-2 text-lg">&#9670;</span>

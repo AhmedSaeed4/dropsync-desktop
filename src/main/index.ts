@@ -7,8 +7,9 @@
  * for, and opaque media:// tokens.
  */
 
-import { app, BrowserWindow, ipcMain, dialog, Menu, nativeImage, nativeTheme, Notification, protocol, session, shell, net } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, safeStorage, Menu, nativeImage, nativeTheme, Notification, protocol, session, shell, net } from 'electron';
 import { recentVaults, recordVault } from './recentVaults';
+import { StayUnlocked } from './stayUnlocked';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';import { createWriteStream, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -86,7 +87,9 @@ if (process.env.ELECTRON_RENDERER_URL) {
   app.commandLine.appendSwitch('remote-debugging-port', '9222');
 }
 
-const manager = new VaultManager();
+// R130: only main can read a protected item. Resolve userData after app readiness.
+const savedUnlock = new StayUnlocked(() => app.getPath('userData'), safeStorage);
+const manager = new VaultManager(savedUnlock);
 
 // Windows toasts must identify as DropSync (spec M6) — set once, before any Notification.
 app.setAppUserModelId('com.dropsync.desktop');
@@ -297,6 +300,8 @@ function createWindow(): void {
   // Safe by closure: manager is the module-level singleton (:63) outliving any view swap.
   cloudCtl = initCloud(mainWindow, { onUserActivity: () => manager.touch(), currentTheme });
   attachCloudResizeTracking(mainWindow, cloudCtl);
+  // R130: a startup unlock finishes before these views exist. Complete its D-25 step now.
+  if (manager.keepState().enabled) cloudCtl.assertPillPriority();
   // C2j LEG 3 — missed reminders greet the owner when the window becomes front-and-center
   // again: drain oldest-first, OVERLAY only (native already shown once at fire time); the
   // serial card pump provides the ≥NEXT_GAP_MS spacing between the greeting cards.
@@ -304,6 +309,8 @@ function createWindow(): void {
   mainWindow.on('focus', () => {
     cloudCtl?.drainMissed(currentTheme());
     cloudCtl?.assertPillPriority(); // D-25 seam: main-window focus / modal focus changes
+    // R130: Electron restores the base page before emitting focus. Give Cloud its keys back.
+    cloudCtl?.focusShownSite();
   });
   // C2f FIX 2 — the pill must show the app's ACTUAL boot mode (relaunch starts Local; the
   // renderer's boot-into-last-mode may immediately flip it via mode:set). Queued until the
@@ -8476,11 +8483,12 @@ if (!gotLock) {
     // without DROPSYNC_STARTUP_DEV=1 is a silent no-op). After registerIpc so the
     // startup:* handlers exist before any renderer can call them.
     syncLaunchAtLoginAtBoot();
-    void sit3BootUnlock().then(() => {
+    // R130: do not let a renderer (or an early activate) see a half-open vault.
+    void sit3BootUnlock().then(resumeRecentVault).then(() => {
       createWindow();
-    });
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      });
     });
   });
 }
@@ -8590,6 +8598,38 @@ function extensionForName(name: string, mimeType: string | undefined): string {
   return map[mimeType || ''] || '.bin';
 }
 
+// R130: both routes restore theme, overlay priority, import recovery and recency.
+async function finishVaultUnlock(folder: string) {
+  applyFrameTheme(manager.getSettings().theme);
+  cloudCtl?.assertPillPriority(); // On cold start createWindow performs this after initCloud.
+  await recoverInterruptedImport(manager);
+  recordVault(folder);
+  return manager.status();
+}
+
+async function resumeRecentVault(): Promise<void> {
+  if (manager.hasFolder() || !savedUnlock.hasItems()) return;
+  try {
+    // Mirror the renderer's most-recent selection. An OFF vault wins over an older ON one.
+    for (const row of await recentVaults()) {
+      if (!row.exists || !await manager.probeFolder(row.path)) continue;
+      if (await manager.resumeAtStartup(row.path)) await finishVaultUnlock(row.path);
+      return;
+    }
+  } catch {
+    await manager.lock();
+    applyFrameTheme('light');
+  }
+}
+
+// R130: a password rewrap or move must not race OFF and silently reinstate a key.
+let vaultActions = Promise.resolve();
+function vaultAction<T>(action: () => Promise<T>): Promise<T> {
+  const result = vaultActions.then(action);
+  vaultActions = result.then(() => {}, () => {});
+  return result;
+}
+
 function registerIpc(): void {
   // FIX 8 battery counter — counts REAL drop:getPayload calls. Always-on (a cheap increment);
   // readable/resettable ONLY through the dev-gated dev:testOnly channel below.
@@ -8599,23 +8639,33 @@ function registerIpc(): void {
   let dropListCallCount = 0;
 
   // ---- vault lifecycle
-  handle('vault:create', async (_e, folder: string, password: string) => {
+  handle('vault:create', (_e, folder: string, password: string) => vaultAction(async () => {
     const created = await manager.create(folder, password);
     cloudCtl?.assertPillPriority(); // D-25 seam: vault create (unlocks)
     recordVault(folder);
     return created;
-  });
-  handle('vault:unlock', async (_e, folder: string, password: string) => {
+  }));
+  handle('vault:unlock', (_e, folder: string, password: string) => vaultAction(async () => {
     await manager.unlock(folder, password);
-    // PACKAGING-1 FIX A — main can only read settings AFTER unlock (assertUnlocked-guarded):
-    // this is the moment a locked boot's 'light' fallback gets corrected for real.
-    applyFrameTheme(manager.getSettings().theme);
-    cloudCtl?.assertPillPriority(); // D-25 seam: vault unlock
-    await recoverInterruptedImport(manager); // kill-during-import rollback on next unlock
-    recordVault(folder);
-    return manager.status();
+    return finishVaultUnlock(folder);
+  }));
+  handle('vault:lock', () => vaultAction(() => manager.lock()));
+  handle('vault:keepState', () => manager.keepState());
+  handle('vault:setKeepUnlocked', (event, enabled: boolean) => {
+    // R130: only the trusted top-level Local settings page can change this PC's policy.
+    if (typeof enabled !== 'boolean' || event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid settings request.');
+    return vaultAction(async () => {
+      try {
+        await manager.setKeepUnlocked(enabled);
+      } catch {
+        throw new Error(enabled
+          ? 'Could not save the unlock key on this PC.'
+          : 'Could not remove the unlock key. Keep unlocked is still on. Please retry.');
+      }
+      return manager.keepState();
+    });
   });
-  handle('vault:lock', () => manager.lock());
 
   // ---- C2h cloud mode --------------------------------------------------------------------
   // Mode switches flip the VIEW ONLY (C2h owner decision): entering Cloud NEVER seals the vault
@@ -8872,16 +8922,16 @@ function registerIpc(): void {
       console.log(line, JSON.stringify(evidence));
     });
   }
-  handle('vault:changePassword', (_e, oldPassword: string, newPassword: string) => manager.changePassword(oldPassword, newPassword));
+  handle('vault:changePassword', (_e, oldPassword: string, newPassword: string) => vaultAction(() => manager.changePassword(oldPassword, newPassword)));
   handle('vault:recents', () => recentVaults());
   handle('vault:status', () => manager.status());
   handle('vault:probeFolder', (_e, folder: string) => manager.probeFolder(folder));
-  handle('vault:prepareFolder', (_e, folder: string) => manager.prepareFolder(folder));
-  handle('vault:move', async (_e, newParentFolder: string) => {
+  handle('vault:prepareFolder', (_e, folder: string) => vaultAction(() => manager.prepareFolder(folder)));
+  handle('vault:move', (_e, newParentFolder: string) => vaultAction(async () => {
     const previous = manager.status().folder;
     await manager.moveVault(newParentFolder);
     recordVault(newParentFolder, previous);
-  });
+  }));
 
   // ---- spaces + categories
   handle('vault:listSpaces', () => manager.listSpaces());
